@@ -805,6 +805,19 @@ function initPasswordLengthHint(form) {
 }
 
 /**
+ * The text shown for a failed signup: the backend's own message when it sent
+ * one. A 409 without one is a taken username — the only conflict Coterie
+ * reports, since an already-registered email is answered like a new signup —
+ * so that fallback names the username and says nothing about the email.
+ */
+function signupErrorMessage(err) {
+  if (err.status === 409 && !err.serverMessage) {
+    return 'That username is taken. Please choose another.';
+  }
+  return err.message || 'Signup failed. Please try again.';
+}
+
+/**
  * Initialize signup form handling
  */
 function initSignupForm() {
@@ -839,19 +852,24 @@ function initSignupForm() {
     try {
       const result = await CoterieAPI.signup(data);
 
-      // Pay-at-signup: the backend returns a Stripe Checkout URL when
-      // the org collects payment during signup. Completing that
-      // checkout is what activates the membership — send them there.
+      // Pay-at-signup: the backend returns a Stripe Checkout URL when a
+      // verified applicant resumes payment (200 or 201 — the status is not
+      // the signal, the field is). Completing that checkout is what
+      // activates the membership — send them there.
       if (result && result.checkout_url) {
         window.location.href = result.checkout_url;
         return;
       }
 
-      // Show success message
+      // Every other success is the same outcome, and it is NOT "account
+      // created": Coterie answers a signup naming an already-registered
+      // email exactly like a new one (the owner gets an email instead). So
+      // the copy may only say where to look next, and nothing here may read
+      // the response body — `member_id` is gone from newer releases.
       form.innerHTML = `
         <div class="success-message">
-          <h3>Welcome to Neon Temple!</h3>
-          <p>Your account has been created. Check your email for next steps.</p>
+          <h3>Check your email to continue</h3>
+          <p>We sent a message to the address you entered. Follow the instructions in it for next steps.</p>
           <p><a href="${window.COTERIE_PORTAL_URL}" class="btn">Login to Portal</a></p>
         </div>
       `;
@@ -861,7 +879,7 @@ function initSignupForm() {
       // Show error
       const errorEl = form.querySelector('.form-error') || document.createElement('div');
       errorEl.className = 'form-error error';
-      errorEl.textContent = err.message || 'Signup failed. Please try again.';
+      errorEl.textContent = signupErrorMessage(err);
 
       if (!form.querySelector('.form-error')) {
         form.insertBefore(errorEl, submitBtn);

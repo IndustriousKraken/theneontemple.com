@@ -26,7 +26,13 @@ const CoterieAPI = {
         // Coterie's error body is { "error": "..." }; `message` kept
         // first for any endpoint that uses it. Without this fallback a
         // duplicate-signup 409 showed as an unhelpful "HTTP 409".
-        throw new Error(error.message || error.error || `HTTP ${response.status}`);
+        const serverMessage = error.message || error.error;
+        const failure = new Error(serverMessage || `HTTP ${response.status}`);
+        // Callers that word their own fallback per status (the join form's
+        // 409) need to tell the backend's text from the "HTTP <status>" filler.
+        failure.status = response.status;
+        failure.serverMessage = serverMessage;
+        throw failure;
       }
 
       return response.json();
@@ -92,6 +98,13 @@ const CoterieAPI = {
 
   /**
    * Submit membership signup
+   *
+   * A resolved result does NOT prove an account was created: Coterie answers a
+   * signup naming an already-registered email exactly like a new one. The only
+   * field to act on is `checkout_url` (present on 200 or 201 when a verified
+   * applicant resumes payment). `member_id` is sent by older Coterie releases
+   * only — do not read it.
+   *
    * @param {Object} data - Signup form data
    * @returns {Promise<Object>} Signup result
    */

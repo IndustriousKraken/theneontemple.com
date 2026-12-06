@@ -225,3 +225,77 @@ test('fetch_surfaces_coterie_error_key_on_non_ok_response', async () => {
     },
   );
 });
+
+// --- rejection metadata (status + the backend's own text) --------------------
+//
+// The join form words its own fallback for a 409, so it has to tell a message
+// the backend sent from the wrapper's "HTTP <status>" filler. The Error's
+// `message` contract above is unchanged; these two properties ride along.
+
+test('fetch_rejection_carries_status_and_server_message', async () => {
+  const { CoterieAPI } = loadAPI({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 409,
+      json: async () => ({ error: 'That username is already taken.' }),
+    }),
+  });
+
+  await assert.rejects(
+    () => CoterieAPI.fetch('/public/signup'),
+    (err) => {
+      assert.equal(err.status, 409);
+      assert.equal(err.serverMessage, 'That username is already taken.');
+      assert.equal(err.message, 'That username is already taken.');
+      return true;
+    },
+  );
+});
+
+test('fetch_rejection_without_a_backend_message_has_no_server_message', async () => {
+  for (const json of [
+    async () => ({}),
+    async () => { throw new SyntaxError('Unexpected token < in JSON'); },
+  ]) {
+    const { CoterieAPI } = loadAPI({
+      fetchImpl: async () => ({ ok: false, status: 409, json }),
+    });
+
+    await assert.rejects(
+      () => CoterieAPI.fetch('/public/signup'),
+      (err) => {
+        assert.equal(err.status, 409);
+        assert.equal(err.serverMessage, undefined, 'the HTTP-status filler is not a backend message');
+        assert.equal(err.message, 'HTTP 409');
+        return true;
+      },
+    );
+  }
+});
+
+// --- signup -------------------------------------------------------------------
+
+test('signup_posts_json_and_resolves_to_the_body_on_200_and_201', async () => {
+  // 201 with member_id is the live Coterie release; the next one drops the
+  // field. The client passes either body through and interprets neither.
+  for (const [status, body] of [
+    [201, { status: 'Pending', message: 'Check your email to continue.' }],
+    [201, { member_id: 'abc', status: 'Pending', message: 'Registration successful.', checkout_url: null }],
+    [200, { status: 'Pending', message: 'Continue to payment.', checkout_url: 'https://checkout.test/s' }],
+  ]) {
+    const requests = [];
+    const { CoterieAPI } = loadAPI({
+      fetchImpl: async (url, options) => {
+        requests.push({ url, options });
+        return { ok: true, status, json: async () => body };
+      },
+    });
+
+    const result = await CoterieAPI.signup({ email: 'a@b.co', username: 'neo' });
+
+    assert.deepEqual(result, body);
+    assert.equal(requests[0].url, '/public/signup');
+    assert.equal(requests[0].options.method, 'POST');
+    assert.deepEqual(JSON.parse(requests[0].options.body), { email: 'a@b.co', username: 'neo' });
+  }
+});

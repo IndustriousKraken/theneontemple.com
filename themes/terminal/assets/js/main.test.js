@@ -885,6 +885,213 @@ test('initSignupForm resets the single-use widget after a failed submit', async 
   assert.equal(turnstile.resetCount, 1, 'a failed submit resets the widget so a retry gets a fresh token');
 });
 
+// --- signup outcomes (initSignupForm + CoterieAPI.signup) --------------------
+//
+// What the visitor is told after submitting, per response. The site and Coterie
+// deploy separately, so each case has to hold against both the release that is
+// live and the next one:
+//
+//   - 201 stopped proving an account was created (an already-registered email
+//     is answered exactly like a new signup), so the success copy may only say
+//     "check your email";
+//   - the body stopped carrying `member_id` (the live release still sends it);
+//   - 409 now means only "that username is taken";
+//   - `checkout_url` redirects whenever present, on 200 or 201 alike.
+//
+// The status code is the thing under test, and main.js never sees it — api.js
+// does. So these run the real api.js and main.js together over a stubbed
+// `fetch`, the same pairing baseof.html loads, rather than stubbing
+// CoterieAPI.signup as the captcha tests above do.
+const JOIN_URL = 'https://site.test/join/';
+
+function loadSignupFlow({ status, body }) {
+  const submitBtn = { textContent: 'Create Account', disabled: false };
+  let submitHandler;
+  let errorEl = null;
+  const form = {
+    innerHTML: '<input name="email">',
+    addEventListener(type, handler) {
+      if (type === 'submit') submitHandler = handler;
+    },
+    querySelector: (sel) => {
+      if (sel === 'button[type="submit"]') return submitBtn;
+      if (sel === '.form-error') return errorEl;
+      return null;
+    },
+    insertBefore(el) { errorEl = el; },
+  };
+  const untouchedForm = form.innerHTML;
+  const location = { href: JOIN_URL };
+  const requests = [];
+
+  const sandbox = {
+    document: {
+      addEventListener() {},
+      getElementById: (id) => (id === 'signup-form' ? form : null),
+      createElement: () => ({ className: '', textContent: '' }),
+    },
+    FormData: function () { return Object.entries(SIGNUP_FIELDS); },
+    window: { COTERIE_API_URL: 'https://api.test', COTERIE_PORTAL_URL: 'https://portal.test', location },
+    // Both scripts log failures via console.error; the error cases trigger that
+    // on purpose.
+    console: { error() {} },
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        // `body: undefined` models a response with no JSON body at all.
+        json: async () => {
+          if (body === undefined) throw new SyntaxError('Unexpected end of JSON input');
+          return body;
+        },
+      };
+    },
+  };
+
+  vm.createContext(sandbox);
+  for (const file of ['api.js', 'main.js']) {
+    const code = fs.readFileSync(path.join(__dirname, file), 'utf8');
+    vm.runInContext(code, sandbox, { filename: file });
+  }
+  sandbox.initSignupForm();
+
+  return {
+    submit: () => submitHandler({ preventDefault() {} }),
+    form,
+    untouchedForm,
+    location,
+    requests,
+    submitBtn,
+    errorText: () => (errorEl ? errorEl.textContent : null),
+    errorClass: () => (errorEl ? errorEl.className : null),
+  };
+}
+
+// The bodies a successful signup can carry. `member_id` appears only in the
+// live release's body; the next release drops it.
+const NEXT_API_CREATED = {
+  status: 'Pending',
+  message: 'Check your email to continue.',
+};
+const LIVE_API_CREATED = {
+  member_id: '6f1d2c9e-7a45-4a54-9d0b-3a3a0e0c1b77',
+  status: 'Pending',
+  message: 'Registration successful. Please check your email to verify your account.',
+  checkout_url: null,
+};
+const CHECKOUT_URL = 'https://checkout.stripe.test/c/pay/cs_test_123';
+
+function assertCheckEmailOutcome(flow) {
+  const html = flow.form.innerHTML;
+  assert.match(html, /<div class="success-message">/, 'renders in the existing success container');
+  assert.match(html, /<h3>Check your email to continue<\/h3>/, 'tells the visitor to check their email');
+  assert.doesNotMatch(html, /created|welcome|registered|registration successful/i,
+    'claims nothing about an account having been created');
+  assert.equal(flow.location.href, JOIN_URL, 'does not navigate away');
+  assert.equal(flow.errorText(), null, 'shows no error');
+}
+
+test('signup 201 without checkout_url says check your email, not account created', async () => {
+  const flow = loadSignupFlow({ status: 201, body: NEXT_API_CREATED });
+  await flow.submit();
+
+  assertCheckEmailOutcome(flow);
+  assert.equal(flow.requests.length, 1);
+  assert.equal(flow.requests[0].url, 'https://api.test/public/signup');
+  assert.equal(flow.requests[0].options.method, 'POST');
+});
+
+test('signup 201 that still carries member_id renders the identical message', async () => {
+  const next = loadSignupFlow({ status: 201, body: NEXT_API_CREATED });
+  await next.submit();
+  const live = loadSignupFlow({ status: 201, body: LIVE_API_CREATED });
+  await live.submit();
+
+  assertCheckEmailOutcome(live);
+  assert.equal(live.form.innerHTML, next.form.innerHTML,
+    'the body is not read: with or without member_id the visitor sees the same thing');
+  assert.ok(!live.form.innerHTML.includes(LIVE_API_CREATED.member_id), 'member_id never reaches the page');
+  assert.ok(!live.form.innerHTML.includes(LIVE_API_CREATED.message), 'nor does the server\'s success text');
+});
+
+test('signup without checkout_url is the check-your-email outcome on 200 as well', async () => {
+  // An unverified owner retrying a payment-mode signup: 200 from the live
+  // release, 201 from the next. Neither carries a checkout_url.
+  for (const status of [200, 201]) {
+    const flow = loadSignupFlow({ status, body: { status: 'Pending', message: 'Check your email.' } });
+    await flow.submit();
+    assertCheckEmailOutcome(flow);
+  }
+});
+
+test('signup with checkout_url redirects to it on 200 and on 201', async () => {
+  for (const status of [200, 201]) {
+    for (const body of [
+      { ...NEXT_API_CREATED, checkout_url: CHECKOUT_URL },
+      { ...LIVE_API_CREATED, checkout_url: CHECKOUT_URL },
+    ]) {
+      const flow = loadSignupFlow({ status, body });
+      await flow.submit();
+
+      assert.equal(flow.location.href, CHECKOUT_URL, `status ${status}: the browser is sent to checkout`);
+      assert.equal(flow.form.innerHTML, flow.untouchedForm, 'no success message is rendered over the form');
+      assert.equal(flow.errorText(), null);
+    }
+  }
+});
+
+test('signup 409 shows the server\'s message when it sends one', async () => {
+  // { error } is Coterie's error body. The second message is the live release's
+  // generic duplicate text, which it also returns for a registered email — it
+  // is shown as sent, and the site adds no claim of its own to it.
+  for (const message of [
+    'That username is already taken.',
+    'Registration failed: an account with this information already exists',
+  ]) {
+    const flow = loadSignupFlow({ status: 409, body: { error: message } });
+    await flow.submit();
+
+    assert.equal(flow.errorText(), message);
+    assert.equal(flow.errorClass(), 'form-error error', 'uses the form\'s existing error element');
+    assert.equal(flow.form.innerHTML, flow.untouchedForm, 'the form stays so the visitor can retry');
+    assert.equal(flow.submitBtn.disabled, false, 'the submit button is re-enabled');
+    assert.equal(flow.submitBtn.textContent, 'Create Account');
+  }
+});
+
+test('signup 409 without a server message blames the username and never the email', async () => {
+  for (const body of [undefined, {}]) {
+    const flow = loadSignupFlow({ status: 409, body });
+    await flow.submit();
+
+    assert.equal(flow.errorText(), 'That username is taken. Please choose another.');
+    assert.doesNotMatch(flow.errorText(), /e-?mail|account|HTTP 409/i,
+      'the default says nothing about the email or an existing account');
+    assert.equal(flow.submitBtn.disabled, false);
+  }
+});
+
+test('signup 400, 403 and 429 still show the server\'s message', async () => {
+  for (const [status, message] of [
+    [400, 'Password must be at least 10 characters'],
+    [403, 'Bot challenge failed'],
+    [429, 'Too many requests. Please try again later.'],
+  ]) {
+    const flow = loadSignupFlow({ status, body: { error: message } });
+    await flow.submit();
+
+    assert.equal(flow.errorText(), message, `status ${status}`);
+    assert.equal(flow.form.innerHTML, flow.untouchedForm);
+  }
+});
+
+test('only a 409 gets the username wording when the server sends no message', async () => {
+  const flow = loadSignupFlow({ status: 429, body: undefined });
+  await flow.submit();
+  assert.equal(flow.errorText(), 'HTTP 429', 'other statuses keep the client\'s existing fallback');
+});
+
 // --- password length hint (initPasswordLengthHint) ---------------------------
 //
 // Coterie's ceiling is 128 UTF-8 bytes, so the warning has to count bytes — and
