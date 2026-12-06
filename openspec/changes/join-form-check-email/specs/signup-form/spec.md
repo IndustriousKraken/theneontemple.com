@@ -121,6 +121,8 @@ introduce no new styling.
 - **WHEN** the form submission succeeds
 - **THEN** the form is replaced by a message telling the visitor to check their
   email to continue, and that message SHALL NOT say an account was created
+- **AND** the message SHALL NOT offer a portal login link, which a visitor who
+  has not yet verified their email could not use
 
 #### Scenario: A 201 that still carries member_id renders the same message
 

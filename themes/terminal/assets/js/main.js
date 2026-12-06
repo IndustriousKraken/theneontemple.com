@@ -870,7 +870,6 @@ function initSignupForm() {
         <div class="success-message">
           <h3>Check your email to continue</h3>
           <p>We sent a message to the address you entered. Follow the instructions in it for next steps.</p>
-          <p><a href="${window.COTERIE_PORTAL_URL}" class="btn">Login to Portal</a></p>
         </div>
       `;
     } catch (err) {

@@ -988,6 +988,7 @@ function assertCheckEmailOutcome(flow) {
   assert.match(html, /<h3>Check your email to continue<\/h3>/, 'tells the visitor to check their email');
   assert.doesNotMatch(html, /created|welcome|registered|registration successful/i,
     'claims nothing about an account having been created');
+  assert.doesNotMatch(html, /<a\b|portal/i, 'offers no portal login the visitor cannot use yet');
   assert.equal(flow.location.href, JOIN_URL, 'does not navigate away');
   assert.equal(flow.errorText(), null, 'shows no error');
 }
